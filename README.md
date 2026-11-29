@@ -62,7 +62,7 @@ mvn clean package -Pjacoco -Djacoco.includes="org.ligoj.bootstrap.*"
 ```shell
 mvn clean package -DskipTests \
     versions:display-dependency-updates -Pjacoco -Dmaven.version.ignore="(?i)^(.*[.-](alpha|beta|rc|M|B|RC|pre|CR|jdk5)[.-]?[0-9]*|[0-9]{8}.*)$" -DossIndexServerId=ossindex \
-    org.owasp:dependency-check-maven:aggregate -Dformats=JSON -DassemblyAnalyzerEnabled=false -DnodeAnalyzerEnabled=false -DnvdApiKey=<API_KEY>
+    org.owasp:dependency-check-maven:aggregate -Dformats=JSON -DassemblyAnalyzerEnabled=false -DnodeAnalyzerEnabled=false -DnvdApiServerId=nvd
 ```
 
 **Test failures do NOT fail the build**: the external parent POM (`org.ligoj.parent:project`) sets `testFailureIgnore=true` for both surefire and failsafe. `BUILD SUCCESS` is meaningless for tests — always check the `Tests run: … Failures: … Errors: …` lines or `target/surefire-reports/`.
