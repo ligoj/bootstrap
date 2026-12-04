@@ -12,6 +12,13 @@
 			<ref bean="validationInInterceptor" />
 			<ref bean="asynchronousHookInterceptor" />
 		</jaxrs:inInterceptors>
+		<jaxrs:features>
+			<bean class="org.apache.cxf.jaxrs.openapi.OpenApiFeature">
+				<property name="title" value="Bootstrap test API" />
+				<property name="useContextBasedConfig" value="true" />
+				<property name="supportSwaggerUi" value="false" />
+			</bean>
+		</jaxrs:features>
 		<jaxrs:serviceBeans>
 			<bean class="org.ligoj.bootstrap.core.resource.mapper.ExceptionMapperResource" />
 			<bean class="org.ligoj.bootstrap.core.resource.filter.NotFoundResponseFilterResource" />
