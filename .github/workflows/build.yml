@@ -43,7 +43,7 @@ jobs:
           -Dsurefire.useFile=false
           -DbuildVersion=${{ env.RELEASE_VERSION }}
           -Dskip-sonarsource-repo=true
-          -Pjacoco -Djacoco.includes="org.ligoj.bootstrap.*"
+          -Pjacoco -Djacoco.includes="org.ligoj.bootstrap.*:io.swagger.v3.jaxrs2.*"
           -Dsonar.projectKey="org.ligoj.bootstrap:root"
           -Dsonar.javascript.exclusions="node_modules,dist"
           -Dsonar.host.url="https://sonarcloud.io"

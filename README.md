@@ -56,7 +56,7 @@ mvn test -pl bootstrap-core
 mvn test -pl bootstrap-core -Dtest=PluginsClassLoaderTest
 
 # Coverage (target is 100%)
-mvn clean package -Pjacoco -Djacoco.includes="org.ligoj.bootstrap.*"
+mvn clean package -Pjacoco -Djacoco.includes="org.ligoj.bootstrap.*:io.swagger.v3.jaxrs2.*"
 
 # Check dependency updates
 ```shell
