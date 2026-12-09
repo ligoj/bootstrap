@@ -175,7 +175,48 @@ public class VaultPasswordStore {
 	 * @throws EncryptionInitializationException When the password cannot be read for any reason.
 	 */
 	public String read() {
-		return execute("read the master password from", (client, request) -> getPassword(fetch(client, request)));
+		return execute("read the master password from", getMasterPath(), "'" + PATH + "' is required",
+				(client, request) -> getValue(fetch(client, request), getField()));
+	}
+
+	/**
+	 * Read a field of a secret, with the authentication of the master password.
+	 *
+	 * @param path  The API path of the secret, without <code>/v1/</code>, such as
+	 *              <code>secret/data/ligoj/service:id:ldap</code> for KV v2. A leading <code>/</code> or
+	 *              <code>v1/</code> is ignored.
+	 * @param field The field of the secret.
+	 * @return The trimmed and not blank value.
+	 * @throws EncryptionInitializationException When the value cannot be read for any reason. The message holds
+	 *                                           neither a secret nor a server response.
+	 */
+	public String read(final String path, final String field) {
+		return execute("read the secret from", normalize(path), "path is required",
+				(client, request) -> getValue(fetch(client, request), field));
+	}
+
+	/**
+	 * Return the normalized API path of the master password secret.
+	 *
+	 * @return The {@value #PATH} setting, without leading <code>/</code> and <code>v1/</code>. <code>null</code> when
+	 * not defined.
+	 */
+	public String getPath() {
+		return StringUtils.trimToNull(normalize(getSetting(PATH)));
+	}
+
+	/**
+	 * Return the normalized master password path, empty when not defined.
+	 */
+	private String getMasterPath() {
+		return normalize(getSetting(PATH));
+	}
+
+	/**
+	 * Return the given API path without leading <code>/</code> and <code>v1/</code>, empty when <code>null</code>.
+	 */
+	private static String normalize(final String path) {
+		return Strings.CS.removeStart(StringUtils.stripStart(StringUtils.trimToEmpty(path), "/"), "v1/");
 	}
 
 	/**
@@ -187,12 +228,12 @@ public class VaultPasswordStore {
 	 * @throws EncryptionInitializationException When the password cannot be read or written for any reason.
 	 */
 	public String write(final String password) {
-		return execute("write the master password to", (client, request) -> {
+		return execute("write the master password to", getMasterPath(), "'" + PATH + "' is required", (client, request) -> {
 			final var data = fetch(client, request);
-			final var previous = getPassword(data);
+			final var field = getField();
+			final var previous = getValue(data, field);
 
 			// Same fields, with the new password
-			final var field = getField();
 			final var v2 = toText(data.path("data").path(field)) != null;
 			final var fields = ((ObjectNode) (v2 ? data.path("data") : data)).deepCopy().put(field, password);
 			var body = fields;
@@ -217,12 +258,11 @@ public class VaultPasswordStore {
 	/**
 	 * Authenticate, then execute an operation on the secret. Any failure is reported without secret.
 	 */
-	private String execute(final String action, final Operation operation) {
+	private String execute(final String action, final String path, final String missing, final Operation operation) {
 		final var address = StringUtils.stripEnd(Objects.toString(getSetting(URL), ""), "/");
-		final var path = Strings.CS.removeStart(StringUtils.stripStart(Objects.toString(getSetting(PATH), ""), "/"), "v1/");
 		final var prefix = "Unable to " + action + " " + address + "/v1/" + path + ": ";
 		try {
-			return execute(address, path, operation);
+			return run(address, path, missing, operation);
 		} catch (final Failure failure) {
 			throw new EncryptionInitializationException(prefix + failure.getMessage());
 		} catch (final IllegalArgumentException _) {
@@ -241,10 +281,10 @@ public class VaultPasswordStore {
 	/**
 	 * Authenticate, then execute an operation on the secret.
 	 */
-	private String execute(final String address, final String path, final Operation operation)
+	private String run(final String address, final String path, final String missing, final Operation operation)
 			throws Failure, IOException, InterruptedException {
 		if (path.isEmpty()) {
-			throw new Failure("'" + PATH + "' is required");
+			throw new Failure(missing);
 		}
 		final var seconds = NumberUtils.toInt(Objects.toString(getSetting(TIMEOUT), "10"), 0);
 		if (seconds <= 0) {
@@ -252,9 +292,31 @@ public class VaultPasswordStore {
 		}
 		final var timeout = Duration.ofSeconds(seconds);
 		final var secret = toUri(address + "/v1/" + path);
+		final var revocation = toUri(address + "/v1/auth/token/revoke-self");
 		try (var client = HttpClient.newBuilder().connectTimeout(timeout).followRedirects(HttpClient.Redirect.NORMAL).build()) {
 			final var token = getToken(client, address, timeout);
-			return operation.execute(client, () -> newRequest(secret, timeout).header("X-Vault-Token", token));
+			try {
+				return operation.execute(client, () -> newRequest(secret, timeout).header("X-Vault-Token", token.value()));
+			} finally {
+				if (token.issued()) {
+					revoke(client, revocation, timeout, token.value());
+				}
+			}
+		}
+	}
+
+	/**
+	 * Revoke a token issued by a login for a single operation, so that it does not live until its TTL. A failure is
+	 * ignored: the token expires anyway.
+	 */
+	private void revoke(final HttpClient client, final URI revocation, final Duration timeout, final String token) {
+		try {
+			client.send(newRequest(revocation, timeout).header("X-Vault-Token", token)
+					.POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding());
+		} catch (final IOException _) {
+			// Expires with its TTL
+		} catch (final InterruptedException _) {
+			Thread.currentThread().interrupt();
 		}
 	}
 
@@ -278,30 +340,35 @@ public class VaultPasswordStore {
 	}
 
 	/**
-	 * Return the password from the "data" content of the secret. KV v2 wraps the fields in an additional "data"
+	 * Return a field value from the "data" content of the secret. KV v2 wraps the fields in an additional "data"
 	 * object.
 	 */
-	private String getPassword(final JsonNode data) throws Failure {
-		final var field = getField();
-		final var password = ObjectUtils.getIfNull(toText(data.path("data").path(field)), () -> toText(data.path(field)));
-		if (password == null) {
+	private String getValue(final JsonNode data, final String field) throws Failure {
+		final var value = ObjectUtils.getIfNull(toText(data.path("data").path(field)), () -> toText(data.path(field)));
+		if (value == null) {
 			throw new Failure("field '" + field + "' not found");
 		}
-		return password;
+		return value;
+	}
+
+	/**
+	 * A token, and whether a login of this store issued it.
+	 */
+	private record Token(String value, boolean issued) {
 	}
 
 	/**
 	 * Return the token from the settings: a token, the content of a file, or an AppRole login.
 	 */
-	private String getToken(final HttpClient client, final String address, final Duration timeout)
+	private Token getToken(final HttpClient client, final String address, final Duration timeout)
 			throws Failure, IOException, InterruptedException {
 		final var token = getSetting(TOKEN);
 		if (token != null) {
-			return token;
+			return new Token(token, false);
 		}
 		final var file = getSetting(TOKEN_FILE);
 		if (file != null) {
-			return readTokenFile(file);
+			return new Token(readTokenFile(file), false);
 		}
 		final var roleId = getSetting(ROLE_ID);
 		final var secretId = getSetting(SECRET_ID);
@@ -321,7 +388,7 @@ public class VaultPasswordStore {
 		if (clientToken == null) {
 			throw new Failure("authentication failed, no token returned");
 		}
-		return clientToken;
+		return new Token(clientToken, true);
 	}
 
 	/**

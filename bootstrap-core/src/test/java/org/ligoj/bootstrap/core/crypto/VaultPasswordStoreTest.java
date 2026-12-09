@@ -31,6 +31,7 @@ import java.util.concurrent.Executors;
 class VaultPasswordStoreTest {
 
 	private static final String KV2_PATH = "secret/data/ligoj";
+	private static final String REVOKE = "/v1/auth/token/revoke-self";
 	private static final String KV2_BODY = "{\"data\":{\"data\":{\"password\":\"s3cret\"}}}";
 	private static final String LOGIN_BODY = "{\"auth\":{\"client_token\":\"t0ken\"}}";
 	private static final String MESSAGE_PREFIX = "Unable to read the master password from http://localhost:";
@@ -45,6 +46,7 @@ class VaultPasswordStoreTest {
 	private ExecutorService executor;
 	private String url;
 	private final Map<String, Stub> stubs = new ConcurrentHashMap<>();
+	private final Map<String, Runnable> hooks = new ConcurrentHashMap<>();
 	private final List<String> requests = new CopyOnWriteArrayList<>();
 	private final List<String> tokens = new CopyOnWriteArrayList<>();
 	private final List<String> namespaces = new CopyOnWriteArrayList<>();
@@ -79,6 +81,8 @@ class VaultPasswordStoreTest {
 		bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
 		final var stub = stubs.getOrDefault(exchange.getRequestMethod() + " " + path,
 				stubs.getOrDefault(path, new Stub(404, "{\"errors\":[]}", null, 0)));
+		hooks.getOrDefault(path, () -> {
+		}).run();
 		try {
 			Thread.sleep(stub.delay());
 		} catch (final InterruptedException _) {
@@ -119,6 +123,7 @@ class VaultPasswordStoreTest {
 		env.put("APP_CRYPTO_VAULT_SECRET_ID", "s3cr3t-id");
 		stub("/v1/auth/approle/login", 200, LOGIN_BODY);
 		stub("/v1/" + KV2_PATH, 200, KV2_BODY);
+		stubs.put(REVOKE, new Stub(204, "", null, 0));
 	}
 
 	private String assertFail(final String cause) {
@@ -203,10 +208,55 @@ class VaultPasswordStoreTest {
 	void readWithAppRole() {
 		appRoleSetup();
 		Assertions.assertEquals("s3cret", reader.read());
-		Assertions.assertEquals(List.of("POST /v1/auth/approle/login", "GET /v1/secret/data/ligoj"), requests);
+		// The token of the login is revoked once used
+		Assertions.assertEquals(List.of("POST /v1/auth/approle/login", "GET /v1/secret/data/ligoj", "POST " + REVOKE), requests);
 		Assertions.assertTrue(bodies.getFirst().contains("\"role_id\":\"r0le\""), bodies.getFirst());
 		Assertions.assertTrue(bodies.getFirst().contains("\"secret_id\":\"s3cr3t-id\""), bodies.getFirst());
-		Assertions.assertEquals(List.of("null", "t0ken"), tokens);
+		Assertions.assertEquals(List.of("null", "t0ken", "t0ken"), tokens);
+	}
+
+	@Test
+	void readWithAppRoleRevokeRefused() {
+		appRoleSetup();
+		stubs.put(REVOKE, new Stub(403, "{\"errors\":[\"permission denied\"]}", null, 0));
+		Assertions.assertEquals("s3cret", reader.read());
+		Assertions.assertEquals("POST " + REVOKE, requests.getLast());
+	}
+
+	@Test
+	void readWithAppRoleRevokeTimeout() {
+		appRoleSetup();
+		env.put("APP_CRYPTO_VAULT_TIMEOUT", "1");
+		stubs.put(REVOKE, new Stub(204, "", null, 3000));
+		Assertions.assertEquals("s3cret", reader.read());
+	}
+
+	@Test
+	void readWithAppRoleRevokeInterrupted() {
+		appRoleSetup();
+		final var caller = Thread.currentThread();
+		hooks.put(REVOKE, caller::interrupt);
+		stubs.put(REVOKE, new Stub(204, "", null, 2000));
+		try {
+			Assertions.assertEquals("s3cret", reader.read());
+		} finally {
+			Assertions.assertTrue(Thread.interrupted());
+		}
+	}
+
+	@Test
+	void readWithAppRoleFailureRevoked() {
+		appRoleSetup();
+		stub("/v1/" + KV2_PATH, 403, "{\"errors\":[\"permission denied\"]}");
+		assertFail("HTTP 403");
+		Assertions.assertEquals("POST " + REVOKE, requests.getLast());
+	}
+
+	@Test
+	void readWithTokenNotRevoked() {
+		tokenSetup(200, KV2_BODY);
+		Assertions.assertEquals("s3cret", reader.read());
+		Assertions.assertEquals(List.of("GET /v1/secret/data/ligoj"), requests);
 	}
 
 	@Test
@@ -223,7 +273,8 @@ class VaultPasswordStoreTest {
 		appRoleSetup();
 		env.put("APP_CRYPTO_VAULT_NAMESPACE", "team");
 		Assertions.assertEquals("s3cret", reader.read());
-		Assertions.assertEquals(List.of("team", "team"), namespaces);
+		// The login, the read and the revocation
+		Assertions.assertEquals(List.of("team", "team", "team"), namespaces);
 	}
 
 	@Test
@@ -277,9 +328,9 @@ class VaultPasswordStoreTest {
 		stub("GET /v1/" + KV2_PATH, 200, "{\"data\":{\"other\":\"x\",\"password\":\"old\"}}");
 		stubs.put("POST /v1/" + KV2_PATH, new Stub(204, "", null, 0));
 		Assertions.assertEquals("old", reader.write("n3w"));
-		Assertions.assertEquals(List.of("POST /v1/auth/approle/login", "GET /v1/secret/data/ligoj", "POST /v1/secret/data/ligoj"),
-				requests);
-		Assertions.assertEquals(List.of("team", "team", "team"), namespaces);
+		Assertions.assertEquals(List.of("POST /v1/auth/approle/login", "GET /v1/secret/data/ligoj", "POST /v1/secret/data/ligoj",
+				"POST " + REVOKE), requests);
+		Assertions.assertEquals(List.of("team", "team", "team", "team"), namespaces);
 		Assertions.assertEquals("{\"other\":\"x\",\"password\":\"n3w\"}", bodies.get(2));
 	}
 
@@ -531,5 +582,62 @@ class VaultPasswordStoreTest {
 		final var message = assertFail("HTTP 500");
 		Assertions.assertFalse(message.contains("t0ken"));
 		Assertions.assertFalse(message.contains("s3cr3t-id"));
+	}
+
+	// Any path and field
+
+	private static final String TOOL_PATH = "secret/data/ligoj/service:id:ldap";
+
+	@Test
+	void readPathField() {
+		tokenSetup(200, KV2_BODY);
+		stub("/v1/" + TOOL_PATH, 200, "{\"data\":{\"data\":{\"password\":\" s3cret \",\"url\":\"u\"}}}");
+		Assertions.assertEquals("s3cret", reader.read(TOOL_PATH, "password"));
+		Assertions.assertEquals("u", reader.read("/v1/" + TOOL_PATH, "url"));
+		Assertions.assertEquals(List.of("GET /v1/" + TOOL_PATH, "GET /v1/" + TOOL_PATH), requests);
+	}
+
+	@Test
+	void readPathFieldKv1() {
+		tokenSetup(200, KV2_BODY);
+		stub("/v1/secret/ligoj/service:id:ldap", 200, "{\"data\":{\"password\":\"p\"}}");
+		Assertions.assertEquals("p", reader.read("secret/ligoj/service:id:ldap", "password"));
+	}
+
+	@Test
+	void readPathFieldMissing() {
+		tokenSetup(200, KV2_BODY);
+		stub("/v1/" + TOOL_PATH, 200, "{\"data\":{\"data\":{\"password\":\" s3cret \"}}}");
+		final var message = Assertions.assertThrows(EncryptionInitializationException.class,
+				() -> reader.read(TOOL_PATH, "nope")).getMessage();
+		Assertions.assertEquals("Unable to read the secret from " + url + "/v1/" + TOOL_PATH + ": field 'nope' not found", message);
+		Assertions.assertFalse(message.contains("s3cret"));
+		Assertions.assertFalse(message.contains("t0ken"));
+	}
+
+	@Test
+	void readPathFieldEmptyPath() {
+		tokenSetup(200, KV2_BODY);
+		final var message = Assertions.assertThrows(EncryptionInitializationException.class,
+				() -> reader.read(" ", "password")).getMessage();
+		Assertions.assertTrue(message.startsWith("Unable to read the secret from " + url + "/v1/: "), message);
+		Assertions.assertTrue(message.endsWith(": path is required"), message);
+		Assertions.assertTrue(requests.isEmpty());
+	}
+
+	@Test
+	void readPathFieldNull() {
+		tokenSetup(200, KV2_BODY);
+		final var message = Assertions.assertThrows(EncryptionInitializationException.class,
+				() -> reader.read(null, "password")).getMessage();
+		Assertions.assertTrue(message.endsWith(": path is required"), message);
+		Assertions.assertTrue(requests.isEmpty());
+	}
+
+	@Test
+	void getPath() {
+		Assertions.assertNull(reader.getPath());
+		env.put("APP_CRYPTO_VAULT_PATH", "/v1/secret/data/ligoj/master");
+		Assertions.assertEquals("secret/data/ligoj/master", reader.getPath());
 	}
 }
