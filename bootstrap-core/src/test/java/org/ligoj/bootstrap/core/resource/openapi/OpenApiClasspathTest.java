@@ -19,6 +19,7 @@ import jakarta.ws.rs.core.Application;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
+import org.apache.cxf.jaxrs.openapi.JaxRs2Extension;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -43,7 +44,7 @@ class OpenApiClasspathTest {
 	@Test
 	void extensionIsRegistered() {
 		Assertions.assertTrue(ServiceLoader.load(OpenAPIExtension.class).stream()
-				.anyMatch(p -> "org.apache.cxf.jaxrs.openapi.JaxRs2Extension".equals(p.type().getName())));
+				.anyMatch(p -> JaxRs2Extension.class.equals(p.type())));
 	}
 
 	@Test

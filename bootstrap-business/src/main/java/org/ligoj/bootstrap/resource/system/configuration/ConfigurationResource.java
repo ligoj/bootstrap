@@ -59,6 +59,11 @@ public class ConfigurationResource {
 	 */
 	private static final int SECRET_SIZE = 32;
 
+	/**
+	 * Generator of the master secrets, thread-safe.
+	 */
+	private static final SecureRandom RANDOM = new SecureRandom();
+
 	@Autowired
 	private RotatableStringEncryptor encryptor;
 
@@ -236,7 +241,7 @@ public class ConfigurationResource {
 			throw new AccessDeniedException("Administrator only");
 		}
 		final var bytes = new byte[SECRET_SIZE];
-		new SecureRandom().nextBytes(bytes);
+		RANDOM.nextBytes(bytes);
 		final var secret = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
 		final var event = new MasterSecretRotationEvent(encryptor, encryptor.newEncryptor(secret));
 		final var completion = new RotationCompletion(encryptor, event.getNext());
