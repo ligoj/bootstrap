@@ -124,6 +124,8 @@ public class SystemEnvironmentAndFilePBEConfig extends SimplePBEConfig implement
 			if (!ignored.isEmpty()) {
 				log.warn("OpenBao is the only source of the master password, ignored settings: {}", ignored);
 			}
+			log.info("Master password source: OpenBao/Vault {}, path {}", vaultPasswordStore.getAddress(),
+					vaultPasswordStore.getPath());
 			setPassword(vaultPasswordStore.read());
 			vaultRead = true;
 		}

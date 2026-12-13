@@ -635,6 +635,24 @@ class VaultPasswordStoreTest {
 	}
 
 	@Test
+	void getAddress() {
+		Assertions.assertNull(reader.getAddress());
+		env.put("APP_CRYPTO_VAULT_URL", " https://bao.example.com:8200/ ");
+		Assertions.assertEquals("https://bao.example.com:8200", reader.getAddress());
+		env.put("APP_CRYPTO_VAULT_URL", "https://user:p4ss@bao.example.com:8200/");
+		Assertions.assertEquals("https://bao.example.com:8200", reader.getAddress());
+	}
+
+	@Test
+	void failCredentialsNotReported() {
+		tokenSetup(403, KV2_BODY);
+		env.put("APP_CRYPTO_VAULT_URL", "http://user:p4ss@localhost:" + server.getAddress().getPort());
+		final var message = Assertions.assertThrows(EncryptionInitializationException.class, reader::read).getMessage();
+		Assertions.assertTrue(message.startsWith(MESSAGE_PREFIX), message);
+		Assertions.assertFalse(message.contains("p4ss"), message);
+	}
+
+	@Test
 	void getPath() {
 		Assertions.assertNull(reader.getPath());
 		env.put("APP_CRYPTO_VAULT_PATH", "/v1/secret/data/ligoj/master");

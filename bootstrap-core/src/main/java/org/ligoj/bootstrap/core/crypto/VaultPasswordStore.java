@@ -196,6 +196,17 @@ public class VaultPasswordStore {
 	}
 
 	/**
+	 * Return the server address for a log or a message: without trailing <code>/</code>, and without the user
+	 * information it may contain, such as <code>user:password@</code>.
+	 *
+	 * @return The {@value #URL} setting without user information. <code>null</code> when not defined.
+	 */
+	public String getAddress() {
+		final var url = getSetting(URL);
+		return url == null ? null : StringUtils.stripEnd(url.replaceFirst("^([^:/?#]+://)[^/?#@]*@", "$1"), "/");
+	}
+
+	/**
 	 * Return the normalized API path of the master password secret.
 	 *
 	 * @return The {@value #PATH} setting, without leading <code>/</code> and <code>v1/</code>. <code>null</code> when
@@ -260,7 +271,7 @@ public class VaultPasswordStore {
 	 */
 	private String execute(final String action, final String path, final String missing, final Operation operation) {
 		final var address = StringUtils.stripEnd(Objects.toString(getSetting(URL), ""), "/");
-		final var prefix = "Unable to " + action + " " + address + "/v1/" + path + ": ";
+		final var prefix = "Unable to " + action + " " + Objects.toString(getAddress(), "") + "/v1/" + path + ": ";
 		try {
 			return run(address, path, missing, operation);
 		} catch (final Failure failure) {

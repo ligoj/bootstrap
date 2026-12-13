@@ -4,6 +4,11 @@
 package org.ligoj.bootstrap.core.crypto;
 
 import com.sun.net.httpserver.HttpServer;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.jasypt.exceptions.EncryptionInitializationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -19,7 +24,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -96,6 +103,37 @@ class SystemEnvironmentAndFilePBEConfigVaultTest {
 	void vaultEnabled() {
 		enableVault();
 		Assertions.assertEquals("fromVault", config.getPassword());
+	}
+
+	@Test
+	void vaultEnabledLogged() {
+		enableVault();
+		final var messages = captureLogs(() -> Assertions.assertEquals("fromVault", config.getPassword()));
+		Assertions.assertTrue(messages.contains("Master password source: OpenBao/Vault http://localhost:"
+				+ server.getAddress().getPort() + ", path secret/data/ligoj"), messages::toString);
+	}
+
+	/**
+	 * Return the messages logged by {@link SystemEnvironmentAndFilePBEConfig} during the given execution.
+	 */
+	private List<String> captureLogs(final Runnable runnable) {
+		final var messages = new CopyOnWriteArrayList<String>();
+		final var appender = new AbstractAppender("capture", null, null, true, Property.EMPTY_ARRAY) {
+			@Override
+			public void append(final LogEvent event) {
+				messages.add(event.getMessage().getFormattedMessage());
+			}
+		};
+		appender.start();
+		final var logger = (Logger) LogManager.getLogger(SystemEnvironmentAndFilePBEConfig.class);
+		logger.addAppender(appender);
+		try {
+			runnable.run();
+		} finally {
+			logger.removeAppender(appender);
+			appender.stop();
+		}
+		return messages;
 	}
 
 	@Test
