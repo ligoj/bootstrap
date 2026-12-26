@@ -124,7 +124,7 @@
         <jackson3.databind.version>3.3.1</jackson3.databind.version>
         <jakarta.xml.ws-api.version>4.0.3</jakarta.xml.ws-api.version>
         <jasypt.version>1.9.3</jasypt.version>
-        <jaxb-api.version>4.0.5</jaxb-api.version>
+        <jaxb-api.version>4.0.6</jaxb-api.version>
         <jaxb.version>4.0.10</jaxb.version>
         <jetty.version>12.1.16</jetty.version>
         <jodd-bean.version>5.1.6</jodd-bean.version>
