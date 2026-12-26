@@ -54,4 +54,12 @@ public interface ISystemPerformanceJpaDao {
 	 */
 	BenchResult benchDelete();
 
+	/**
+	 * Database ping: run a trivial query several times in one connection.
+	 *
+	 * @param count The number of queries.
+	 * @return the bench result.
+	 */
+	BenchResult benchDatabase(int count);
+
 }

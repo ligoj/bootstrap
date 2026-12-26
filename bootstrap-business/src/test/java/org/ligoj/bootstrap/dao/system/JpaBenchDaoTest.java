@@ -31,6 +31,41 @@ class JpaBenchDaoTest extends AbstractBootTest {
 	@Test
 	void testJpa() {
 		jpaDao.initialize(10, null);
+		assertTimed(jpaDao.benchRead(), 10);
+		assertTimed(jpaDao.benchReadAll(), 10);
+		assertTimed(jpaDao.benchUpdate(), 10);
+		assertTimed(jpaDao.benchDelete(), 10);
+	}
+
+	/**
+	 * Database ping: one connection, one statement per query.
+	 */
+	@Test
+	void benchDatabase() {
+		final var result = jpaDao.benchDatabase(5);
+		Assertions.assertEquals(5, result.getEntries());
+		Assertions.assertEquals(5, result.getStatements());
+		Assertions.assertEquals(1, result.getConnections());
+		Assertions.assertTrue(result.getConnection() > 0);
+		Assertions.assertTrue(result.getDatabase() > 0);
+	}
+
+	/**
+	 * Insert step carries its timing breakdown.
+	 */
+	@Test
+	void initializeTimed() {
+		final var result = jpaDao.initialize(10, null);
+		Assertions.assertEquals(10, result.getEntries());
+		Assertions.assertTrue(result.getStatements() >= 11); // 1 DELETE + 10 INSERT
+		Assertions.assertEquals(1, result.getConnections());
+		Assertions.assertTrue(result.getDatabase() > 0);
+	}
+
+	private void assertTimed(final BenchResult result, final int entries) {
+		Assertions.assertEquals(entries, result.getEntries());
+		Assertions.assertTrue(result.getStatements() > 0);
+		Assertions.assertEquals(1, result.getConnections());
 	}
 
 	/**
