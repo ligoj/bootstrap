@@ -98,6 +98,7 @@
         <cache.version>1.1.1</cache.version>
         <c3p0.version>0.15.1</c3p0.version>
         <checker-qual.version>4.5.0</checker-qual.version>
+        <classgraph.version>4.8.201</classgraph.version>
         <commons-codec>1.23.0</commons-codec>
         <commons-collections4.version>4.6.0</commons-collections4.version>
         <commons-dbcp2.version>2.14.0</commons-dbcp2.version>
@@ -161,6 +162,11 @@
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>io.github.classgraph</groupId>
+                <artifactId>classgraph</artifactId>
+                <version>${classgraph.version}</version>
+            </dependency>
 
             <!-- JSR-245, JSR-341 -->
             <dependency>
