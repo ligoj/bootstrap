@@ -25,6 +25,11 @@ public class DefaultHttpResponseCallback implements HttpResponseCallback {
 	public static final int MAX_LOG_BODY = 2048;
 
 	/**
+	 * Maximal read characters of a response body: no limit, a saved response may be large.
+	 */
+	private static final int MAX_BODY = Integer.MAX_VALUE;
+
+	/**
 	 * Return the given body truncated to {@link #MAX_LOG_BODY} characters, with its full size.
 	 *
 	 * @param body The response body. May be <code>null</code>.
@@ -51,13 +56,13 @@ public class DefaultHttpResponseCallback implements HttpResponseCallback {
 				if (!acceptResponse(response)) {
 					// The body may echo sensitive data: only in debug, and truncated
 					log.error("{} {} rejected", response.getCode(), url);
-					log.debug("Rejected response body: {}", toLogBody(EntityUtils.toString(entity)));
+					log.debug("Rejected response body: {}", toLogBody(EntityUtils.toString(entity, MAX_BODY)));
 					return false;
 				}
 
 				// Save the response as needed
 				if (request.isSaveResponse()) {
-					request.setResponse(EntityUtils.toString(entity, StandardCharsets.UTF_8));
+					request.setResponse(EntityUtils.toString(entity, StandardCharsets.UTF_8, MAX_BODY));
 				}
 
 			} catch (final Exception pe) {
