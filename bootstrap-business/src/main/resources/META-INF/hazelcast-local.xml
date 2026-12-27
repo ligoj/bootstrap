@@ -5,6 +5,10 @@
            http://www.hazelcast.com/schema/config/hazelcast-config-5.7.xsd">
 
 	<network>
+		<!-- No authentication on this port, and the caches hold decrypted values: listen on the loopback interface only -->
+		<interfaces enabled="true">
+			<interface>127.0.0.1</interface>
+		</interfaces>
 		<join>
 			<multicast enabled="false"/>
 			<tcp-ip enabled="true">
@@ -15,6 +19,7 @@
 	</network>
 	<properties>
         <property name="hazelcast.logging.type">slf4j</property>
+        <property name="hazelcast.socket.bind.any">false</property>
         <property name="hazelcast.integrity-checker.enabled">false</property>
         <property name="hazelcast.jet.enabled">false</property>
         <property name="hazelcast.diagnostics.enabled">false</property>

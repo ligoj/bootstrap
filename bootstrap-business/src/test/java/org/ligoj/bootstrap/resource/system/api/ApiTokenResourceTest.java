@@ -10,6 +10,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.ligoj.bootstrap.core.DateUtils;
+import org.ligoj.bootstrap.core.crypto.CryptoHelper;
+import org.ligoj.bootstrap.core.crypto.MasterSecretRotationEvent;
+import org.ligoj.bootstrap.core.crypto.RotatableStringEncryptor;
 import org.ligoj.bootstrap.core.dao.AbstractBootTest;
 import org.ligoj.bootstrap.core.security.SecurityHelper;
 import org.ligoj.bootstrap.dao.system.SystemApiTokenRepository;
@@ -18,6 +21,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.security.GeneralSecurityException;
 import java.util.Calendar;
@@ -43,6 +47,12 @@ class ApiTokenResourceTest extends AbstractBootTest {
 
 	@Autowired
 	private SystemApiTokenRepository repository;
+
+	@Autowired
+	private CryptoHelper cryptoHelper;
+
+	@Autowired
+	private RotatableStringEncryptor encryptor;
 
 	@BeforeEach
 	void setUp2() {
@@ -205,6 +215,113 @@ class ApiTokenResourceTest extends AbstractBootTest {
 		Assertions.assertEquals("new-api", tokens.get(1));
 		Assertions.assertEquals(token, resource.getToken("new-api"));
 		Assertions.assertTrue(resource.hasToken(DEFAULT_USER, "new-api"));
+	}
+
+	/**
+	 * A new token is encrypted with the master secret, not with the public default key.
+	 */
+	@Test
+	void createEncryptedWithMaster() throws GeneralSecurityException {
+		final var token = resource.create(DEFAULT_USER, "new-api", "value").getId();
+		Assertions.assertEquals("value", token);
+		final var entity = repository.findByUserAndName(DEFAULT_USER, "new-api");
+		Assertions.assertEquals("value", cryptoHelper.decrypt(entity.getToken()));
+		Assertions.assertEquals("value", resource.getToken("new-api"));
+		Assertions.assertTrue(resource.check(DEFAULT_USER, "value"));
+	}
+
+	/**
+	 * A decrypted value is only accepted when its hash matches the stored one.
+	 */
+	@Test
+	void getTokenWrongHash() {
+		final var entity = repository.findByUserAndName(DEFAULT_USER, "name");
+		entity.setToken(cryptoHelper.encrypt("another-value"));
+		em.flush();
+		em.clear();
+		Assertions.assertNull(resource.getToken("name"));
+	}
+
+	/**
+	 * A misconfigured digest cannot verify a decrypted value.
+	 */
+	@Test
+	void getTokenInvalidDigest() throws GeneralSecurityException {
+		resource.create(DEFAULT_USER, "new-api", "value");
+		final var mock = new ApiTokenResource();
+		applicationContext.getAutowireCapableBeanFactory().autowireBean(mock);
+		mock.setTokenDigest("any");
+		Assertions.assertNull(mock.getToken("new-api", DEFAULT_USER));
+	}
+
+	/**
+	 * The tokens encrypted with the legacy key are encrypted again with the master secret, the others are left as is.
+	 */
+	@Test
+	void migrate() {
+		final var broken = new SystemApiToken();
+		broken.setToken(TOKEN2_CRYPT);
+		broken.setHash(TOKEN_HASH);
+		broken.setName("broken");
+		broken.setUser(DEFAULT_USER);
+		repository.saveAndFlush(broken);
+
+		resource.migrate();
+		em.flush();
+		em.clear();
+
+		final var migrated = repository.findByUserAndName(DEFAULT_USER, "name").getToken();
+		Assertions.assertNotEquals(TOKEN_CRYPT, migrated);
+		Assertions.assertEquals(TOKEN, cryptoHelper.decrypt(migrated));
+		Assertions.assertEquals(TOKEN2, cryptoHelper.decrypt(repository.findByUserAndName(OTHER_USER, "name").getToken()));
+		Assertions.assertEquals(TOKEN, resource.getToken("name"));
+		Assertions.assertTrue(resource.check(DEFAULT_USER, TOKEN));
+
+		// Clear text and undecipherable tokens are left as is
+		Assertions.assertEquals("_plain_TEST", repository.findByUserAndName(DEFAULT_USER, "unsecured").getToken());
+		Assertions.assertEquals("TEST", repository.findByUserAndName(DEFAULT_USER, "unsecured_ko_2").getToken());
+		Assertions.assertEquals(TOKEN2_CRYPT, repository.findByUserAndName(DEFAULT_USER, "broken").getToken());
+
+		// Nothing left to migrate
+		resource.migrate();
+		em.flush();
+		em.clear();
+		Assertions.assertEquals(migrated, repository.findByUserAndName(DEFAULT_USER, "name").getToken());
+	}
+
+	/**
+	 * The tokens encrypted with the public default secret are still read and migrated after a custom secret is set.
+	 */
+	@Test
+	void migrateDefaultSecret() {
+		final var custom = new ApiTokenResource();
+		applicationContext.getAutowireCapableBeanFactory().autowireBean(custom);
+		ReflectionTestUtils.setField(custom, "tokenSecret", "custom-secret");
+		Assertions.assertEquals(TOKEN, custom.getToken("name", DEFAULT_USER));
+
+		custom.migrate();
+		em.flush();
+		em.clear();
+		Assertions.assertEquals(TOKEN, cryptoHelper.decrypt(repository.findByUserAndName(DEFAULT_USER, "name").getToken()));
+	}
+
+	/**
+	 * A rotation of the master secret encrypts again the tokens encrypted with the previous secret.
+	 */
+	@Test
+	void onMasterSecretRotation() throws GeneralSecurityException {
+		resource.create(DEFAULT_USER, "new-api", "value");
+		final var next = encryptor.newEncryptor("next-secret");
+		final var event = new MasterSecretRotationEvent(encryptor, next);
+		resource.onMasterSecretRotation(event);
+		em.flush();
+		em.clear();
+		Assertions.assertEquals(1, event.getCount());
+		Assertions.assertEquals("value", next.decrypt(repository.findByUserAndName(DEFAULT_USER, "new-api").getToken()));
+
+		// Legacy and clear text tokens are left as is
+		Assertions.assertEquals(TOKEN_CRYPT, repository.findByUserAndName(DEFAULT_USER, "name").getToken());
+		Assertions.assertEquals("_plain_TEST", repository.findByUserAndName(DEFAULT_USER, "unsecured").getToken());
 	}
 
 	@Test

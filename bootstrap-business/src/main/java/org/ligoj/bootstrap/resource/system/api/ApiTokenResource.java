@@ -15,7 +15,10 @@ import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.text.RandomStringGenerator;
+import org.jasypt.exceptions.EncryptionOperationNotPossibleException;
 import org.ligoj.bootstrap.core.NamedBean;
+import org.ligoj.bootstrap.core.crypto.CryptoHelper;
+import org.ligoj.bootstrap.core.crypto.MasterSecretRotationEvent;
 import org.ligoj.bootstrap.core.resource.OnNullReturn404;
 import org.ligoj.bootstrap.core.security.SecurityHelper;
 import org.ligoj.bootstrap.dao.system.SystemApiTokenRepository;
@@ -23,6 +26,8 @@ import org.ligoj.bootstrap.model.system.SystemApiToken;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.CacheManager;
+import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -47,8 +52,11 @@ import java.util.Objects;
  * <li>Hashed key column is used to match the key, as we would do it for password.</li>
  * <li>The hashed value is not salted: the user is only used to filter the matching rows. SHA-512+ strength and the
  * key length (&gt;128) reduce slightly the issues.</li>
- * <li>Secret key used for ciphering is based on SHA-1 of the user's login, plus a secret key, plus key's name, the
- * whole with 30+ iterations. So SHA-1 is not used there to hash a password, but to build a secret key.</li>
+ * <li>The key is encrypted with the master secret, see {@link CryptoHelper}, and encrypted again on its rotation. A
+ * decrypted value is only accepted when its hash matches the hashed key column.</li>
+ * <li>Legacy keys were encrypted with a secret key based on SHA-1 of the user's login, plus the
+ * <code>api.token.secret</code> key, plus key's name, the whole with 30+ iterations. They are still read, and
+ * encrypted again with the master secret at startup.</li>
  * </ul>
  */
 @Path("/api/token")
@@ -86,6 +94,9 @@ public class ApiTokenResource {
 	@Autowired
 	private SecurityHelper securityHelper;
 
+	@Autowired
+	private CryptoHelper cryptoHelper;
+
 	/**
 	 * Amount of digest iterations applied to original message to produce the target hash.
 	 */
@@ -106,10 +117,15 @@ public class ApiTokenResource {
 	private String tokenCrypt;
 
 	/**
-	 * Secret key of DES algorithm used to generate the SSO token. This not really a secret and could be public.
-	 * This only an additional layer to hash the randomly generated token.
+	 * Public default value of {@link #tokenSecret}: the legacy tokens encrypted with it are still read after a custom
+	 * secret is set.
 	 */
-	@Value("${api.token.secret:K%ë£/L@_§z3-Àçñ?}")
+	private static final String DEFAULT_SECRET = "K%ë£/L@_§z3-Àçñ?";
+
+	/**
+	 * Secret key of DES algorithm used to read the legacy encrypted tokens. Its default value is public.
+	 */
+	@Value("${api.token.secret:" + DEFAULT_SECRET + "}")
 	private String tokenSecret;
 
 	/**
@@ -199,11 +215,89 @@ public class ApiTokenResource {
 			// Unsecured plain token. Useful for initial SQL injected token
 			return entity.getToken();
 		}
+		final var master = fromMaster(entity);
+		final var token = master == null ? fromLegacy(entity) : master;
+		if (token == null) {
+			log.error("Unable to decrypt token {}", name);
+		}
+		return token;
+	}
+
+	/**
+	 * Return the token value encrypted with the master secret.
+	 *
+	 * @param entity The token entity.
+	 * @return The token value, or <code>null</code> when it is not encrypted with the master secret or does not match
+	 * the hash.
+	 */
+	private String fromMaster(final SystemApiToken entity) {
 		try {
-			return decrypt(entity.getToken(), newSecretKey(entity.getUser(), entity.getName()));
-		} catch (Exception e) {
-			log.error("Unable to decrypt token {}", name, e);
+			return matching(entity, cryptoHelper.decrypt(entity.getToken()));
+		} catch (final EncryptionOperationNotPossibleException | NoSuchAlgorithmException _) {
 			return null;
+		}
+	}
+
+	/**
+	 * Return the token value encrypted with the legacy key, built from the configured secret, else from the public
+	 * default one.
+	 *
+	 * @param entity The token entity.
+	 * @return The token value, or <code>null</code> when it is not encrypted with a legacy key or does not match the
+	 * hash.
+	 */
+	private String fromLegacy(final SystemApiToken entity) {
+		final var token = fromLegacy(entity, tokenSecret);
+		return token == null && !DEFAULT_SECRET.equals(tokenSecret) ? fromLegacy(entity, DEFAULT_SECRET) : token;
+	}
+
+	private String fromLegacy(final SystemApiToken entity, final String secret) {
+		try {
+			return matching(entity, decrypt(entity.getToken(), newSecretKey(entity.getUser(), secret, entity.getName())));
+		} catch (final GeneralSecurityException _) {
+			return null;
+		}
+	}
+
+	/**
+	 * Return the decrypted value only when its hash matches the stored one.
+	 */
+	private String matching(final SystemApiToken entity, final String token) throws NoSuchAlgorithmException {
+		return hash(token).equals(entity.getHash()) ? token : null;
+	}
+
+	/**
+	 * Encrypt with the master secret the tokens still encrypted with the legacy key, whose default secret is public: a
+	 * database dump no longer reveals them. The tokens stored in clear text, and the ones that cannot be decrypted, are
+	 * left as is. Runs at each start, and changes nothing once done.
+	 */
+	@EventListener(ContextRefreshedEvent.class)
+	public void migrate() {
+		var count = 0;
+		for (final var entity : repository.findAll()) {
+			final var token = fromLegacy(entity);
+			if (token != null) {
+				entity.setToken(cryptoHelper.encrypt(token));
+				count++;
+			}
+		}
+		if (count > 0) {
+			log.info("API tokens now encrypted with the master secret: {}", count);
+		}
+	}
+
+	/**
+	 * Encrypt again with the new master secret the tokens encrypted with the previous one. During this event,
+	 * {@link CryptoHelper} still uses the previous secret.
+	 *
+	 * @param event The rotation event.
+	 */
+	@EventListener
+	public void onMasterSecretRotation(final MasterSecretRotationEvent event) {
+		for (final var entity : repository.findAll()) {
+			if (fromMaster(entity) != null) {
+				entity.setToken(event.rotate(entity.getToken()));
+			}
 		}
 	}
 
@@ -239,28 +333,6 @@ public class ApiTokenResource {
 	}
 
 	/**
-	 * Encrypt the message with the given key.
-	 *
-	 * @param message   Ciphered message.
-	 * @param secretKey The secret key.
-	 * @return the original message.
-	 * @throws GeneralSecurityException When there is a security issue.
-	 */
-	private String encrypt(final String message, final byte[] secretKey) throws GeneralSecurityException {
-		final var digest = MessageDigest.getInstance(tokenDigest);
-		digest.reset();
-		final var digestOfPassword = digest.digest(secretKey);
-		final var keyBytes = Arrays.copyOf(digestOfPassword, 24);
-		final SecretKey key = new SecretKeySpec(keyBytes, tokenCrypt);
-		final var cipher = Cipher.getInstance(tokenCrypt);
-		cipher.init(Cipher.ENCRYPT_MODE, key);
-		final var plainTextBytes = message.getBytes(StandardCharsets.UTF_8);
-		final var buf = cipher.doFinal(plainTextBytes);
-		final var base64Bytes = Base64.encodeBase64(buf);
-		return new String(base64Bytes, StandardCharsets.UTF_8);
-	}
-
-	/**
 	 * Hash without salt the given token.
 	 *
 	 * @param token The user token.
@@ -292,9 +364,9 @@ public class ApiTokenResource {
 		return input;
 	}
 
-	private byte[] newSecretKey(final String login, final String name) throws NoSuchAlgorithmException {
+	private byte[] newSecretKey(final String login, final String secret, final String name) throws NoSuchAlgorithmException {
 		// Digest computation
-		return simpleHash(tokenIterations, login + tokenSecret + name);
+		return simpleHash(tokenIterations, login + secret + name);
 	}
 
 	/**
@@ -388,7 +460,7 @@ public class ApiTokenResource {
 	 */
 	private String newToken(final SystemApiToken entity, String token) throws GeneralSecurityException {
 		entity.setHash(hash(token));
-		entity.setToken(encrypt(token, newSecretKey(entity.getUser(), entity.getName())));
+		entity.setToken(cryptoHelper.encrypt(token));
 		return token;
 	}
 
