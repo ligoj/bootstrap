@@ -12,6 +12,7 @@ import org.ligoj.bootstrap.resource.system.session.ISessionSettingsProvider;
 import org.ligoj.bootstrap.resource.system.cache.LocalCacheSnapshot;
 import org.ligoj.bootstrap.resource.system.security.AuthorizationResource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.CacheManager;
 import org.springframework.context.ApplicationContext;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -21,13 +22,12 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
-import javax.cache.annotation.CacheKey;
-import javax.cache.annotation.CacheResult;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -36,6 +36,11 @@ import java.util.Set;
 @Component
 @Slf4j
 public class RbacUserDetailsService implements UserDetailsService {
+
+	/**
+	 * Cache of the user details with all their roles, by user name.
+	 */
+	public static final String CACHE = "user-details";
 
 	/**
 	 * User repository.
@@ -54,9 +59,34 @@ public class RbacUserDetailsService implements UserDetailsService {
 	@Autowired
 	protected ApplicationContext applicationContext;
 
+	@Autowired
+	private CacheManager cacheManager;
+
+	/**
+	 * Return the user details. The details with all the roles are cached under the user name, the cache shared with the
+	 * other user details services and evicted by login. The details with the local roles only, see
+	 * {@link #isLocalRoles()}, are never cached: they would replace the full ones for every other request of this
+	 * user.
+	 *
+	 * @param username The user name.
+	 * @return The user details.
+	 */
 	@Override
-	@CacheResult(cacheName = "user-details")
-	public UserDetails loadUserByUsername(@CacheKey final String username) {
+	public UserDetails loadUserByUsername(final String username) {
+		if (isLocalRoles()) {
+			return load(username);
+		}
+		final var cache = Objects.requireNonNull(cacheManager.getCache(CACHE));
+		final var cached = cache.get(username, UserDetails.class);
+		if (cached != null) {
+			return cached;
+		}
+		final var details = load(username);
+		cache.put(username, details);
+		return details;
+	}
+
+	private UserDetails load(final String username) {
 		final var userAndRoles = userRepository.findByLoginFetchRoles(username);
 		final SystemUser user;
 		final Collection<GrantedAuthority> authorities;
@@ -82,9 +112,7 @@ public class RbacUserDetailsService implements UserDetailsService {
 		authorities.add(new SimpleGrantedAuthority(SystemRole.DEFAULT_ROLE));
 
 		// Ask providers to complete the session details
-		final var requestAttributes = (ServletRequestAttributes)RequestContextHolder.getRequestAttributes();
-		final var request = requestAttributes.getRequest();
-		if (!"true".equalsIgnoreCase(request.getHeader("x-api-local-roles"))) {
+		if (!isLocalRoles()) {
 			// Ask providers to complete the session details
 			applicationContext.getBeansOfType(ISessionSettingsProvider.class).values().forEach(p -> {
 				final var addedRoles = p.getGrantedAuthorities(username);
@@ -134,4 +162,14 @@ public class RbacUserDetailsService implements UserDetailsService {
 		return result;
 	}
 
+	/**
+	 * Indicate the current request asks for the local roles only, without the roles added by the session settings
+	 * providers.
+	 *
+	 * @return <code>true</code> when the request holds the <code>x-api-local-roles: true</code> header.
+	 */
+	static boolean isLocalRoles() {
+		return RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
+				&& "true".equalsIgnoreCase(attributes.getRequest().getHeader("x-api-local-roles"));
+	}
 }

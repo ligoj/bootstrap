@@ -18,11 +18,13 @@ import org.ligoj.bootstrap.model.system.SystemUser;
 import org.ligoj.bootstrap.resource.system.session.ISessionSettingsProvider;
 import org.ligoj.bootstrap.resource.system.session.SessionSettings;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.CacheManager;
 import org.springframework.context.ApplicationContext;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -30,6 +32,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
+import java.util.List;
 import java.util.stream.Stream;
 
 import static org.mockito.Mockito.mock;
@@ -46,6 +49,9 @@ class RbacUserDetailsServiceTest extends AbstractBootTest {
 
 	@Autowired
 	private AuthorizationResource authorizationResource;
+
+	@Autowired
+	private CacheManager cacheManager;
 
 	@BeforeEach
 	void setup() {
@@ -199,6 +205,60 @@ class RbacUserDetailsServiceTest extends AbstractBootTest {
 		RequestContextHolder.setRequestAttributes(attributes);
 		final var userDetails = initService("PLUGIN_ROLE");
 		checkRoles(userDetails);
+	}
+
+	/**
+	 * A client asking for the local roles only must not change the user details cached for the other requests: the
+	 * cache holds the details with all the roles, under the user name.
+	 */
+	@Test
+	void localRolesNotSharedInCache() {
+		final var target = (RbacUserDetailsService) AopTestUtils.getTargetObject(userDetailsService);
+		final var previous = target.applicationContext;
+		final var context = mock(ApplicationContext.class);
+		final var provider = mock(ISessionSettingsProvider.class);
+		when(context.getBean(AuthorizationResource.class)).thenReturn(authorizationResource);
+		when(context.getBeansOfType(ISessionSettingsProvider.class)).thenReturn(Collections.singletonMap("provider", provider));
+		when(provider.getGrantedAuthorities(DEFAULT_USER)).thenReturn(List.of(new SimpleGrantedAuthority("PLUGIN_ROLE")));
+		final var request = mock(HttpServletRequest.class);
+		final var attributes = mock(ServletRequestAttributes.class);
+		when(attributes.getRequest()).thenReturn(request);
+		RequestContextHolder.setRequestAttributes(attributes);
+		final var cache = cacheManager.getCache("user-details");
+		try {
+			target.applicationContext = context;
+			when(request.getHeader("x-api-local-roles")).thenReturn("true");
+			Assertions.assertFalse(hasPluginRole());
+			Assertions.assertNull(cache.get(DEFAULT_USER));
+
+			when(request.getHeader("x-api-local-roles")).thenReturn(null);
+			Assertions.assertTrue(hasPluginRole());
+			final var cached = cache.get(DEFAULT_USER, UserDetails.class);
+			Assertions.assertNotNull(cached);
+			Assertions.assertTrue(cached.getAuthorities().stream().anyMatch(a -> "PLUGIN_ROLE".equals(a.getAuthority())));
+
+			// Local roles are computed again, the cached details are left as is
+			when(request.getHeader("x-api-local-roles")).thenReturn("TRUE");
+			Assertions.assertFalse(hasPluginRole());
+			when(request.getHeader("x-api-local-roles")).thenReturn("false");
+			Assertions.assertTrue(hasPluginRole());
+		} finally {
+			target.applicationContext = previous;
+		}
+	}
+
+	private boolean hasPluginRole() {
+		return userDetailsService.loadUserByUsername(DEFAULT_USER).getAuthorities().stream()
+				.anyMatch(a -> "PLUGIN_ROLE".equals(a.getAuthority()));
+	}
+
+	/**
+	 * Without a request, such as a scheduled task, the full roles are resolved.
+	 */
+	@Test
+	void localRolesWithoutRequest() {
+		RequestContextHolder.resetRequestAttributes();
+		Assertions.assertFalse(RbacUserDetailsService.isLocalRoles());
 	}
 
 	/**
