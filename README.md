@@ -203,8 +203,8 @@ Three sources, depending on the key:
 | `hazelcast.statistics.enable` | `false` | placeholder | Cache statistics |
 | `security.filter.methods` | `GET,POST,DELETE,PUT` | placeholder | HTTP methods granted by an authorization without method |
 | `pagination.max-size` | `1000` | placeholder | Maximal page size a client can request; larger, zero or negative sizes are replaced by it |
-| `api.token.secret` | built-in value: **override it** | placeholder | Secret of the API token encryption |
-| `api.token.length`, `api.token.iterations`, `api.token.digest`, `api.token.crypt` | `128`, `31`, `SHA-512`, `DESede` | placeholder | API token generation, hash and encryption |
+| `api.token.length`, `api.token.digest` | `128`, `SHA-512` | placeholder | API token generation and hash. The tokens are encrypted with the Jasypt password |
+| `api.token.secret`, `api.token.iterations`, `api.token.crypt` | built-in value, `31`, `DESede` | placeholder | Only used to read the API tokens of the previous versions, encrypted again with the Jasypt password at startup |
 | `api.token.purge` | `0 0 4 * * ?` | placeholder | Cron of the expired API tokens purge |
 | `ligoj.sslVerify` | constructor argument | system | `false` disables the TLS checks of all the `CurlProcessor` instances |
 | `https.proxyHost`, `https.proxyPort` | constructor arguments, port `8080` | system | Proxy of the `CurlProcessor` instances |
